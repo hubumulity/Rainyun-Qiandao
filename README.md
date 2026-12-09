@@ -70,10 +70,20 @@ RAINYUN_IMAGE=ghcr.io/jielumoon/rainyun-qiandao:<tag> docker compose up -d
 
 ## 开发构建
 
-开发或本地改代码时使用 `docker-compose.dev.yml`，它会从当前源码构建镜像：
+主 `docker-compose.yml` 已带 `build` 配置，直接从当前源码构建（不再只拉上游镜像）：
 
 ```bash
 cp .env.example .env
+docker compose up -d --build
+```
+
+注意：不加 `--build` 时用的是本地已有镜像；改了代码后必须带 `--build` 重新构建，否则跑的还是旧代码。
+想用远程镜像时改用 `docker compose pull`（默认拉上游 `ghcr.io/jielumoon/rainyun-qiandao:latest`，
+改了你自己 fork 的代码不会反映在里面；自己的构建在 `ghcr.io/hubumulity/rainyun-qiandao:latest`）。
+
+也可以用 `docker-compose.dev.yml`（镜像名 `rainyun-qiandao:dev`，容器名 `rainyun-qiandao-dev`）：
+
+```bash
 docker compose -f docker-compose.dev.yml up -d --build
 ```
 

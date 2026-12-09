@@ -2,6 +2,12 @@ version: '3.8'
 
 services:
   rainyun-qiandao:
+    # 本地构建：仓库源码就是构建上下文，`docker compose up -d --build`
+    # 会从当前代码构建并打上下面 image 的标签（而不是去拉上游镜像）。
+    # 不加 --build 时仍用本地已构建的镜像；想拉远程镜像用 `docker compose pull`。
+    build:
+      context: .
+      dockerfile: Dockerfile
     image: ${RAINYUN_IMAGE:-ghcr.io/jielumoon/rainyun-qiandao:latest}
     container_name: rainyun-qiandao
     init: true  # 让 tini 作为 PID1
