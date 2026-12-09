@@ -266,8 +266,13 @@ class RewardPage:
         """等待“每日签到”模块就绪。
 
         兼容 SPA 延迟渲染与局部结构调整：
-        1) 优先等待标准 header/card 定位
-        2) 兜底等待“每日签到”文本 + 可领取按钮同时出现
+        1) 优先等待新版签到任务按钮 button.daily-check-in-task
+        2) 再等标准 header/card 定位
+        3) 兜底等待“每日签到”文本 + 可领取按钮同时出现
+
+        注意：新版页面可能根本没有旧版 card-header 结构（实测日志：
+        每日签到文本存在、header_count=0、claim_button_count=0），
+        若只认旧结构会在此卡死，永远走不到新版签到流程。
         """
 
         if timeout is None:
@@ -276,6 +281,8 @@ class RewardPage:
         wait = WebDriverWait(self.ctx.driver, timeout, poll_frequency=0.5)
 
         def _probe(driver) -> bool:
+            if driver.find_elements(By.CSS_SELECTOR, XPATH_CONFIG["SIGN_IN_TASK_BTN"]):
+                return True
             if driver.find_elements(By.XPATH, XPATH_CONFIG["SIGN_IN_HEADER"]):
                 return True
             if driver.find_elements(By.XPATH, XPATH_CONFIG["SIGN_IN_CARD"]):
@@ -348,6 +355,21 @@ class RewardPage:
             claim_button_count = -1
 
         try:
+            sign_task_count = len(
+                self.ctx.driver.find_elements(By.CSS_SELECTOR, XPATH_CONFIG["SIGN_IN_TASK_BTN"])
+            )
+        except Exception:
+            sign_task_count = -1
+
+        try:
+            badge_text = self.ctx.driver.execute_script(
+                "const b=document.querySelector('button.daily-check-in-task .badge');"
+                "return b?b.innerText.trim():'';"
+            )
+        except Exception:
+            badge_text = ""
+
+        try:
             page_source = self.ctx.driver.page_source or ""
             has_daily_sign_text = "yes" if "每日签到" in page_source else "no"
         except Exception:
@@ -360,6 +382,8 @@ class RewardPage:
             "button_count": button_count,
             "daily_sign_span_count": daily_sign_span_count,
             "claim_button_count": claim_button_count,
+            "sign_task_count": sign_task_count,
+            "sign_task_badge": badge_text,
             "has_daily_sign_text": has_daily_sign_text,
             "current_url": current_url,
             "title": title[:80],
@@ -489,20 +513,22 @@ class RewardPage:
         if not self._wait_daily_sign_section_ready():
             snapshot = self._get_daily_sign_snapshot()
             logger.warning(
-                "用户 %s 奖励页首次加载未就绪，尝试刷新重试: url=%s, title=%s, header_count=%s, daily_sign_span_count=%s, claim_button_count=%s, has_daily_sign_text=%s",
+                "用户 %s 奖励页首次加载未就绪，尝试刷新重试: url=%s, title=%s, header_count=%s, daily_sign_span_count=%s, claim_button_count=%s, sign_task_count=%s, sign_task_badge=%s, has_daily_sign_text=%s",
                 user_label,
                 snapshot["current_url"],
                 snapshot["title"],
                 snapshot["header_count"],
                 snapshot["daily_sign_span_count"],
                 snapshot["claim_button_count"],
+                snapshot["sign_task_count"],
+                snapshot["sign_task_badge"],
                 snapshot["has_daily_sign_text"],
             )
             self.ctx.driver.refresh()
             if not self._wait_daily_sign_section_ready(timeout=max(self.ctx.config.timeout, 15)):
                 snapshot = self._get_daily_sign_snapshot()
                 logger.error(
-                    "用户 %s 奖励页加载诊断: url=%s, title=%s, header_count=%s, button_count=%s, daily_sign_span_count=%s, claim_button_count=%s, has_daily_sign_text=%s, header_text=%s, card_excerpt=%s",
+                    "用户 %s 奖励页加载诊断: url=%s, title=%s, header_count=%s, button_count=%s, daily_sign_span_count=%s, claim_button_count=%s, sign_task_count=%s, sign_task_badge=%s, has_daily_sign_text=%s, header_text=%s, card_excerpt=%s",
                     user_label,
                     snapshot["current_url"],
                     snapshot["title"],
@@ -510,10 +536,17 @@ class RewardPage:
                     snapshot["button_count"],
                     snapshot["daily_sign_span_count"],
                     snapshot["claim_button_count"],
+                    snapshot["sign_task_count"],
+                    snapshot["sign_task_badge"],
                     snapshot["has_daily_sign_text"],
                     snapshot["header_text"],
                     snapshot["card_excerpt"],
                 )
+                # 就绪检查没通过也别直接判死刑：新版按钮可能不在旧结构里，
+                # 先试一次新版签到，成功就直接返回，失败再报加载超时
+                new_result = self._try_new_sign_in(start_points)
+                if new_result is not None:
+                    return new_result
                 raise Exception("奖励页加载超时：未找到每日签到模块，可能页面结构已变更")
 
         done_pattern = self._detect_daily_sign_done_pattern()
@@ -557,10 +590,11 @@ class RewardPage:
 
             snapshot = self._get_daily_sign_snapshot()
             logger.error(
-                "用户 %s 签到按钮诊断: header_count=%s, button_count=%s, header_text=%s, card_excerpt=%s",
+                "用户 %s 签到按钮诊断: header_count=%s, button_count=%s, sign_task_count=%s, header_text=%s, card_excerpt=%s",
                 user_label,
                 snapshot["header_count"],
                 snapshot["button_count"],
+                snapshot["sign_task_count"],
                 snapshot["header_text"],
                 snapshot["card_excerpt"],
             )
@@ -588,10 +622,11 @@ class RewardPage:
             header_text = self._get_daily_sign_header_text()
             snapshot = self._get_daily_sign_snapshot()
             logger.error(
-                "用户 %s 签到后状态诊断: header_count=%s, button_count=%s, header_text=%s, card_excerpt=%s",
+                "用户 %s 签到后状态诊断: header_count=%s, button_count=%s, sign_task_count=%s, header_text=%s, card_excerpt=%s",
                 user_label,
                 snapshot["header_count"],
                 snapshot["button_count"],
+                snapshot["sign_task_count"],
                 snapshot["header_text"],
                 snapshot["card_excerpt"],
             )
