@@ -54,6 +54,8 @@ const settingDownloadRetryDelay = document.getElementById("setting-download-retr
 const settingCaptchaRetryLimit = document.getElementById("setting-captcha-retry-limit");
 const settingCaptchaRetryUnlimited = document.getElementById("setting-captcha-retry-unlimited");
 const settingCaptchaSaveSamples = document.getElementById("setting-captcha-save-samples");
+const settingCleanBrowser = document.getElementById("setting-clean-browser");
+const settingCapTimeout = document.getElementById("setting-cap-timeout");
 const settingSkipPushTitle = document.getElementById("setting-skip-push-title");
 const saveSettingsBtn = document.getElementById("save-settings");
 
@@ -1609,6 +1611,8 @@ async function loadSettings() {
   settingCaptchaRetryLimit.value = settings.captcha_retry_limit ?? 5;
   settingCaptchaRetryUnlimited.checked = !!settings.captcha_retry_unlimited;
   settingCaptchaSaveSamples.checked = !!settings.captcha_save_samples;
+  settingCleanBrowser.checked = settings.clean_browser ?? true;
+  settingCapTimeout.value = settings.cap_timeout ?? 60;
   settingSkipPushTitle.value = settings.skip_push_title || "";
   notifyChannels = normalizeNotifyChannels(settings);
   renderNotifyList();
@@ -1900,6 +1904,8 @@ async function saveSettings() {
     captcha_retry_limit: readNumberValue(settingCaptchaRetryLimit, 5),
     captcha_retry_unlimited: settingCaptchaRetryUnlimited.checked,
     captcha_save_samples: settingCaptchaSaveSamples.checked,
+    clean_browser: settingCleanBrowser.checked,
+    cap_timeout: readNumberValue(settingCapTimeout, 60),
     skip_push_title: settingSkipPushTitle.value.trim(),
     notify_config: {},
     notify_channels: notifyChannelsPayload,

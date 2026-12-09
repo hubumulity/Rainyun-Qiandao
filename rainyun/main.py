@@ -497,7 +497,7 @@ def process_captcha(ctx: RuntimeContext, retry_count: int = 0):
                         result = solver.solve(captcha_image, sprites, bboxes)
                         if result:
                             log_match_result(result)
-                            if check_answer(result):
+                            if check_answer(result, ctx.config.similarity_threshold):
                                 for position in result.positions:
                                     slide_bg = ctx.wait.until(
                                         EC.visibility_of_element_located(XPATH_CONFIG["CAPTCHA_BG"])
@@ -622,7 +622,7 @@ def check_captcha(ctx: RuntimeContext, captcha_image: np.ndarray, sprites: list[
 
 
 # 检查是否存在重复坐标,快速判断识别错误
-def check_answer(result: MatchResult, min_similarity: float = 0.25) -> bool:
+def check_answer(result: MatchResult, min_similarity: float = 0.4) -> bool:
     prefix = _get_log_prefix()
     if not result.positions or len(result.positions) < 3:
         logger.warning(

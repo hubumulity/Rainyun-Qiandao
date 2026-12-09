@@ -280,6 +280,17 @@ class Config:
     chrome_bin: str
     chromedriver_path: str
     skip_push_title: str
+    # --- 新版 Cap 人机验证（参考 LMTXQ/Rainyun-QingLong）---
+    # clean_browser=true=干净模式：Xvfb 有头 + 原生 UA + 不注入 stealth，只清理 cdc_ 标记。
+    # Cap 会检测自动化篡改，无头/stealth 下其 instrumentation 脚本容易 20s 内无应答
+    # （instr_timeout）而失败，所以默认 true。false=旧模式：无头 + stealth.min.js，仅备用。
+    clean_browser: bool = True
+    cap_worker_count: int = 2
+    cap_timeout: int = 60
+    # 腾讯滑块识别：SIFT/模板匹配率低于该值判识别失败并重试
+    similarity_threshold: float = 0.4
+    # 腾讯滑块重试的最大退避时长(秒)
+    captcha_retry_timeout: int = 60
     push_config: dict[str, str] = field(default_factory=dict)
     notify_channels: list[dict[str, Any]] = field(default_factory=list)
     display_name: str = ""
@@ -326,6 +337,11 @@ class Config:
         chrome_bin = _read_str(env, "CHROME_BIN", "")
         chromedriver_path = _read_str(env, "CHROMEDRIVER_PATH", "/usr/local/bin/chromedriver")
         skip_push_title = ""
+        clean_browser = _read_bool(env, "CLEAN_BROWSER", True)
+        cap_worker_count = _read_int(env, "CAP_WORKER_COUNT", 2)
+        cap_timeout = _read_int(env, "CAP_TIMEOUT", 60)
+        similarity_threshold = _read_float(env, "SIMILARITY_THRESHOLD", 0.4)
+        captcha_retry_timeout = _read_int(env, "CAPTCHA_RETRY_TIMEOUT", 60)
 
         push_config = DEFAULT_PUSH_CONFIG.copy()
 
@@ -363,6 +379,11 @@ class Config:
             push_config=push_config,
             notify_channels=[],
             display_name="",
+            clean_browser=clean_browser,
+            cap_worker_count=cap_worker_count,
+            cap_timeout=cap_timeout,
+            similarity_threshold=similarity_threshold,
+            captcha_retry_timeout=captcha_retry_timeout,
         )
 
     @classmethod
@@ -421,6 +442,15 @@ class Config:
         chrome_bin = _coerce_str_value(payload.get("chrome_bin"), base.chrome_bin)
         chromedriver_path = _coerce_str_value(payload.get("chromedriver_path"), base.chromedriver_path)
         skip_push_title = _coerce_str_value(payload.get("skip_push_title"), base.skip_push_title)
+        clean_browser = _coerce_bool_value(payload.get("clean_browser"), base.clean_browser)
+        cap_worker_count = _coerce_int_value(payload.get("cap_worker_count"), base.cap_worker_count)
+        cap_timeout = _coerce_int_value(payload.get("cap_timeout"), base.cap_timeout)
+        similarity_threshold = _coerce_float_value(
+            payload.get("similarity_threshold"), base.similarity_threshold
+        )
+        captcha_retry_timeout = _coerce_int_value(
+            payload.get("captcha_retry_timeout"), base.captcha_retry_timeout
+        )
 
         push_config = base.push_config.copy()
         notify_channels: list[dict[str, Any]] = []
@@ -464,6 +494,11 @@ class Config:
             push_config=push_config,
             notify_channels=notify_channels,
             display_name="",
+            clean_browser=clean_browser,
+            cap_worker_count=cap_worker_count,
+            cap_timeout=cap_timeout,
+            similarity_threshold=similarity_threshold,
+            captcha_retry_timeout=captcha_retry_timeout,
         )
 
     @classmethod
@@ -484,6 +519,11 @@ class Config:
         captcha_retry_unlimited = base.captcha_retry_unlimited
         captcha_save_samples = base.captcha_save_samples
         skip_push_title = base.skip_push_title
+        clean_browser = base.clean_browser
+        cap_worker_count = base.cap_worker_count
+        cap_timeout = base.cap_timeout
+        similarity_threshold = base.similarity_threshold
+        captcha_retry_timeout = base.captcha_retry_timeout
         push_config = DEFAULT_PUSH_CONFIG.copy()
         notify_channels: list[dict[str, Any]] = []
 
@@ -505,6 +545,11 @@ class Config:
             )
             captcha_save_samples = getattr(settings, "captcha_save_samples", captcha_save_samples)
             skip_push_title = getattr(settings, "skip_push_title", skip_push_title)
+            clean_browser = getattr(settings, "clean_browser", clean_browser)
+            cap_worker_count = getattr(settings, "cap_worker_count", cap_worker_count)
+            cap_timeout = getattr(settings, "cap_timeout", cap_timeout)
+            similarity_threshold = getattr(settings, "similarity_threshold", similarity_threshold)
+            captcha_retry_timeout = getattr(settings, "captcha_retry_timeout", captcha_retry_timeout)
             notify_config = getattr(settings, "notify_config", None)
             if isinstance(notify_config, Mapping):
                 for key, value in notify_config.items():
@@ -562,6 +607,11 @@ class Config:
             push_config=push_config,
             notify_channels=notify_channels,
             display_name=display_name,
+            clean_browser=clean_browser,
+            cap_worker_count=cap_worker_count,
+            cap_timeout=cap_timeout,
+            similarity_threshold=similarity_threshold,
+            captcha_retry_timeout=captcha_retry_timeout,
         )
 
 
@@ -593,3 +643,10 @@ DOWNLOAD_RETRY_DELAY = _DEFAULT_CONFIG.download_retry_delay
 CHROME_LOW_MEMORY = _DEFAULT_CONFIG.chrome_low_memory
 
 DEFAULT_RENEW_COST_7_DAYS = _DEFAULT_CONFIG.default_renew_cost_7_days
+
+# 新版 Cap 人机验证
+CLEAN_BROWSER = _DEFAULT_CONFIG.clean_browser
+CAP_WORKER_COUNT = _DEFAULT_CONFIG.cap_worker_count
+CAP_TIMEOUT = _DEFAULT_CONFIG.cap_timeout
+SIMILARITY_THRESHOLD = _DEFAULT_CONFIG.similarity_threshold
+CAPTCHA_RETRY_TIMEOUT = _DEFAULT_CONFIG.captcha_retry_timeout

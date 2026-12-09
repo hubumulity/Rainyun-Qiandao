@@ -1,8 +1,11 @@
 """浏览器会话封装。"""
 
+import atexit
 import logging
 import os
+import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 
 import ddddocr
@@ -56,15 +59,53 @@ class BrowserSession:
         except Exception:
             pass
 
+    def _start_xvfb(self) -> None:
+        """干净模式需要虚拟显示：启动 Xvfb :99，退出时回收，避免进程残留。"""
+        if os.environ.get("DISPLAY"):
+            logger.info(f"复用已有显示: {os.environ.get('DISPLAY')}")
+            return
+        try:
+            xvfb_proc = subprocess.Popen(
+                ["Xvfb", ":99", "-screen", "0", "1920x1080x24"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            atexit.register(lambda: xvfb_proc.terminate() if xvfb_proc.poll() is None else None)
+            os.environ["DISPLAY"] = ":99"
+            time.sleep(1.5)
+            logger.info("已启动 Xvfb 虚拟显示 (:99)")
+        except FileNotFoundError:
+            logger.warning("未找到 Xvfb，回退到无头模式（Cap 验证可能失败，请安装 xvfb）")
+
     def _init_selenium(self) -> WebDriver:
         ops = Options()
         ops.add_argument("--no-sandbox")
+        ops.add_argument("--disable-dev-shm-usage")
+        ops.add_argument("--disable-blink-features=AutomationControlled")
+        ops.add_experimental_option("excludeSwitches", ["enable-automation"])
+        ops.add_experimental_option("useAutomationExtension", False)
+        # 禁用后台节流：Cap 人机验证的 instrumentation 脚本跑在隐藏 iframe 中，
+        # 无头模式下隐藏页面/iframe 的定时器会被节流，导致脚本 20 秒内无法应答
+        ops.add_argument("--disable-background-timer-throttling")
+        ops.add_argument("--disable-backgrounding-occluded-windows")
+        ops.add_argument("--disable-renderer-backgrounding")
+        ops.add_argument("--disable-features=CalculateNativeWinOcclusion")
         if self.debug:
             ops.add_experimental_option("detach", True)
-        if self.linux:
+        clean_browser = getattr(self.config, "clean_browser", True)
+        if clean_browser:
+            # 干净模式：Xvfb 有头渲染，窗口 1280x900（常见 Xvfb 屏幕内尺寸，
+            # 避免触发 Cap 的 window_exceeds_screen），使用 Chrome 原生 UA
+            self._start_xvfb()
+            if not os.environ.get("DISPLAY"):
+                logger.warning("干净模式需要 DISPLAY/Xvfb，Chrome 可能无法启动")
+            ops.add_argument("--window-size=1280,900")
+            logger.info("已启用干净浏览器模式（不做指纹伪装）")
+        elif self.linux:
             ops.add_argument("--headless")
             ops.add_argument("--disable-gpu")
-            ops.add_argument("--disable-dev-shm-usage")
+            ops.add_argument("--window-size=1920,1080")
+            logger.info("已启用旧模式（无头+stealth，仅备用，Cap 可能失败）")
+        if self.linux:
             # 低配模式：适用于 1核1G 小鸡
             if self.config.chrome_low_memory:
                 user = self.config.display_name or self.config.rainyun_user
@@ -101,6 +142,49 @@ class BrowserSession:
         return webdriver.Chrome(service=Service("chromedriver.exe"), options=ops)
 
     def _apply_stealth(self, driver: WebDriver) -> None:
-        with open("stealth.min.js", mode="r") as f:
+        """按浏览器模式注入反检测脚本，参考 LMTXQ/Rainyun-QingLong。
+        干净模式（clean_browser=true，默认）：不注入 stealth/指纹脚本，
+        因为 Cap 会把这类篡改判定为自动化；只清理 ChromeDriver 注入的
+        cdc_ / $cdc_ 标记。旧模式：注入 stealth.min.js。"""
+        if getattr(self.config, "clean_browser", True):
+            cleanup_js = """
+            (function () {
+              function clean() {
+                try {
+                  Object.keys(window).forEach(function (k) {
+                    if (k.indexOf('cdc_') === 0 || k.indexOf('$cdc_') === 0) {
+                      try { delete window[k]; } catch (e) {}
+                    }
+                  });
+                } catch (e) {}
+                try {
+                  Object.keys(document).forEach(function (k) {
+                    if (k.indexOf('cdc_') === 0 || k.indexOf('$cdc_') === 0) {
+                      try { delete document[k]; } catch (e) {}
+                    }
+                  });
+                } catch (e) {}
+              }
+              clean();
+              setTimeout(clean, 0);
+              setTimeout(clean, 100);
+              setInterval(clean, 500);
+              document.addEventListener('DOMContentLoaded', clean);
+            })();
+            """
+            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": cleanup_js})
+            logger.info("干净浏览器模式：跳过 stealth，仅清理 cdc_ 标记")
+            return
+
+        candidates = [
+            "stealth.min.js",
+            os.path.join(os.path.dirname(__file__), "..", "..", "stealth.min.js"),
+        ]
+        path = next((p for p in candidates if os.path.exists(p)), None)
+        if not path:
+            logger.warning("旧模式：未找到 stealth.min.js，跳过反检测脚本注入")
+            return
+        with open(path, mode="r") as f:
             js = f.read()
         driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": js})
+        logger.info("旧模式：已注入 stealth.min.js")

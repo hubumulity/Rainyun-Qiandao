@@ -11,6 +11,13 @@ XPATH_CONFIG = {
     "SIGN_IN_HEADER": "//div[contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]",
     # “每日签到”按钮：兼容 a/button 标签与常见文案变体
     "SIGN_IN_BTN": "//div[contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]//*[self::a or self::button][contains(normalize-space(.), '领取奖励') or contains(normalize-space(.), '去完成') or contains(normalize-space(.), '去签到')]",
+    # --- 新版签到页（雨云改版后，参考 LMTXQ/Rainyun-QingLong）---
+    # 每日签到任务按钮（CSS 选择器，用 By.CSS_SELECTOR 定位），内含 .badge：
+    # 文案为「去签到」时才可签，否则（如「已完成」）即今日已签到。
+    "SIGN_IN_TASK_BTN": "button.daily-check-in-task",
+    # 奖励选择弹窗：选「500 积分」；找不到该文案时退回选第一个奖励按钮
+    "REWARD_BTN_500": "//button[contains(@class,'daily-check-in__reward')][contains(., '500 积分')]",
+    "REWARD_BTN_ANY": "//button[contains(@class,'daily-check-in__reward')]",
     # 验证码相关定位符统一为 (By, selector) 结构，避免 ID/XPath 混用
     "CAPTCHA_SUBMIT": (By.XPATH, "//div[@id='tcStatus']/div[2]/div[2]/div/div"),
     "CAPTCHA_RELOAD": (By.ID, "reload"),

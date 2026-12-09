@@ -611,6 +611,17 @@
                     <span class="slider"></span>
                   </label>
                 </div>
+                <div class="toggle-field">
+                  <span>干净浏览器模式（Cap 验证必需，关掉则用无头+stealth）</span>
+                  <label class="switch">
+                    <input id="setting-clean-browser" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Cap 验证等待超时（秒）</span>
+                  <input id="setting-cap-timeout" type="number" min="10" />
+                </label>
                 <label class="field full">
                   <span>跳过推送标题（换行分隔）</span>
                   <textarea id="setting-skip-push-title" rows="3"></textarea>

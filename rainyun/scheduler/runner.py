@@ -77,6 +77,15 @@ class MultiAccountRunner:
                 settings, "captcha_retry_unlimited", base_config.captcha_retry_unlimited
             ),
             captcha_save_samples=getattr(settings, "captcha_save_samples", base_config.captcha_save_samples),
+            clean_browser=getattr(settings, "clean_browser", base_config.clean_browser),
+            cap_worker_count=getattr(settings, "cap_worker_count", base_config.cap_worker_count),
+            cap_timeout=getattr(settings, "cap_timeout", base_config.cap_timeout),
+            similarity_threshold=getattr(
+                settings, "similarity_threshold", base_config.similarity_threshold
+            ),
+            captcha_retry_timeout=getattr(
+                settings, "captcha_retry_timeout", base_config.captcha_retry_timeout
+            ),
         )
 
     def _create_session(self, settings: Any):

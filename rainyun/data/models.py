@@ -204,6 +204,12 @@ class Settings:
     captcha_retry_limit: int = 5
     captcha_retry_unlimited: bool = False
     captcha_save_samples: bool = False
+    # 新版 Cap 人机验证（见 rainyun/browser/cap.py）
+    clean_browser: bool = True
+    cap_worker_count: int = 2
+    cap_timeout: int = 60
+    similarity_threshold: float = 0.4
+    captcha_retry_timeout: int = 60
     skip_push_title: str = ""
     notify_config: dict[str, str] = field(default_factory=dict)
     notify_channels: list[dict[str, Any]] = field(default_factory=list)
@@ -228,6 +234,11 @@ class Settings:
             captcha_retry_limit=_read_int(payload, "captcha_retry_limit", 5),
             captcha_retry_unlimited=_read_bool(payload, "captcha_retry_unlimited", False),
             captcha_save_samples=_read_bool(payload, "captcha_save_samples", False),
+            clean_browser=_read_bool(payload, "clean_browser", True),
+            cap_worker_count=_read_int(payload, "cap_worker_count", 2),
+            cap_timeout=_read_int(payload, "cap_timeout", 60),
+            similarity_threshold=_read_float(payload, "similarity_threshold", 0.4),
+            captcha_retry_timeout=_read_int(payload, "captcha_retry_timeout", 60),
             skip_push_title=_read_str(payload, "skip_push_title", ""),
             notify_config=_read_dict_str(payload, "notify_config"),
             notify_channels=_read_list_dict(payload, "notify_channels"),
@@ -251,6 +262,11 @@ class Settings:
             "captcha_retry_limit": self.captcha_retry_limit,
             "captcha_retry_unlimited": self.captcha_retry_unlimited,
             "captcha_save_samples": self.captcha_save_samples,
+            "clean_browser": self.clean_browser,
+            "cap_worker_count": self.cap_worker_count,
+            "cap_timeout": self.cap_timeout,
+            "similarity_threshold": self.similarity_threshold,
+            "captcha_retry_timeout": self.captcha_retry_timeout,
             "skip_push_title": self.skip_push_title,
             "notify_config": dict(self.notify_config),
             "notify_channels": list(self.notify_channels),

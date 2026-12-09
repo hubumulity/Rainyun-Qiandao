@@ -9,6 +9,33 @@
 - ✅ 服务器到期检查与自动续费
 - ✅ 多渠道通知（Web 高级设置）
 - ✅ Docker 容器化部署
+- ✅ 新版签到：Cap 人机验证 + 奖励选择（见下）
+
+## 新版签到流程（适配雨云改版）
+
+雨云把签到页改版后，旧逻辑（找「领取奖励」按钮 → 腾讯滑块）已失效。
+本版按 [LMTXQ/Rainyun-QingLong](https://github.com/LMTXQ/Rainyun-QingLong) 的签到逻辑重写
+（`rainyun/browser/cap.py`、`rainyun/browser/pages.py`）：
+
+1. 打开 `/account/reward/earn`，找 `button.daily-check-in-task`，读 `.badge` 文案；
+   不是「去签到」（如「已完成」）即今日已签到，直接返回，不重复点。
+2. 点击签到按钮打开奖励选择弹窗，选「500 积分」（找不到该文案时退回选第一个奖励按钮）。
+3. 过 **Cap 人机验证**（`<cap-widget>`，shadow DOM）：点 shadowRoot 内的 `.captcha-trigger`，
+   等 `.captcha` 的 `data-state` 变为 `done`，最长 `CAP_TIMEOUT` 秒。
+4. 等签到结果：badge 不再是「去签到」，或弹窗标题出现「今日已签到」/ 状态出现「已领取」，任一即成功。
+5. 签到后等 60 秒再查积分（雨云后台有缓存延迟，立即查会误报 +0）。
+
+登录也同步适配：同时探测腾讯滑块（`tcaptcha_iframe_dy`）和 Cap（`cap-widget`），
+失败时重试，仍在登录页时重新点一次登录按钮，并通过网络钩子记录登录接口的
+错误响应到日志。腾讯滑块逻辑保留，仅作登录兜底和旧版签到兜底（新版按钮找不到时才走旧「领取奖励」流程）。
+
+> ⚠️ **浏览器模式是关键**：Cap 会检测自动化篡改，无头 + stealth 下其 instrumentation
+> 脚本容易 20 秒内无应答（`instr_timeout`）而失败。默认 `CLEAN_BROWSER=true`，
+> 即 Xvfb 有头渲染 + 原生 UA + 不注入 stealth，只清理 `cdc_` 标记，并禁用后台定时器节流。
+> 镜像已内置 `xvfb`，升级后需重新构建（开发构建：`docker compose -f docker-compose.dev.yml up -d --build`；
+> 普通部署用的 GHCR 预构建镜像需等 CI 重新构建推送后拉取）。
+> 在 Web 面板 → 高级设置里可以改「干净浏览器模式」开关和「Cap 验证等待超时」；
+> 设为 `false` 可回到旧模式（无头 + stealth），仅作备用，Cap 大概率失败。
 
 ## 快速开始（Docker）
 
@@ -120,6 +147,9 @@ RAINYUN_IMAGE=ghcr.io/jielumoon/rainyun-qiandao:v3.1.0
 | CHROME_BIN | /usr/bin/chromium | Chromium 路径 |
 | CHROMEDRIVER_PATH | /usr/bin/chromedriver | chromedriver 路径 |
 | CHROME_LOW_MEMORY | false | 低内存模式 |
+| CLEAN_BROWSER | true | 干净浏览器模式（Xvfb 有头），Cap 验证必需；false 为旧模式 |
+| CAP_WORKER_COUNT | 2 | Cap 求解器 worker 数 |
+| CAP_TIMEOUT | 60 | Cap 求解 / 签到结果等待超时(秒)，也可在 Web 面板改 |
 
 ## 数据与备份
 

@@ -6,11 +6,14 @@ ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 # 安装 Chromium 和依赖（支持 ARM 和 AMD64）
+# xvfb：干净浏览器模式（CLEAN_BROWSER=true，默认）必需，Chrome 有头渲染到虚拟显示，
+# 否则 Cap 人机验证的 instrumentation 脚本容易超时失败
 RUN apt-get update && apt-get install -y \
     ca-certificates \
     cron \
     chromium \
     chromium-driver \
+    xvfb \
     libglib2.0-0 \
     libnss3 \
     libfontconfig1 \
@@ -55,6 +58,12 @@ ENV CHROME_BIN=/usr/bin/chromium
 ENV CHROMEDRIVER_PATH=/usr/bin/chromedriver
 # Chrome 低内存模式（适用于 1核1G 小鸡）
 ENV CHROME_LOW_MEMORY=false
+# 浏览器模式：true=干净模式（Xvfb 有头 + 原生 UA，不注入 stealth），Cap 验证必需，默认开启；
+# false=旧模式（无头 + stealth.min.js），仅备用，Cap 大概率失败
+ENV CLEAN_BROWSER=true
+# Cap 求解器 worker 数 / 求解与签到结果等待超时(秒)
+ENV CAP_WORKER_COUNT=2
+ENV CAP_TIMEOUT=60
 # Web 面板配置
 ENV WEB_ENABLED=true
 ENV WEB_HOST=0.0.0.0
