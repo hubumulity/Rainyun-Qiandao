@@ -470,12 +470,16 @@ class RewardPage:
             logger.info(f"用户 {user_label} 选择奖励: {(reward_btn.text or '').strip()}")
         reward_btn.click()
 
-        # 新版签到走 Cap 人机验证，不再是腾讯滑块
+        # 新版签到走 Cap 人机验证，不再是腾讯滑块。
+        # 注意：不能在点完奖励后立刻查一次就下结论——Cap 组件可能延迟挂载，
+        # 奖励弹窗也可能是两步（选奖励 → 点确认按钮才弹 Cap）。实测 2026-12-10
+        # 两次失败都是立刻查不到组件、弹窗 60 秒仍停在「选择今日奖励」。
         logger.info(f"用户 {user_label} 触发人机验证")
-        if self.ctx.driver.find_elements(By.CSS_SELECTOR, "cap-widget"):
+        verif = self._wait_verification_or_confirm()
+        if verif == "cap":
             if not solve_cap_captcha(self.ctx):
                 raise Exception("人机验证失败")
-        elif self.ctx.driver.find_elements(By.ID, "tcaptcha_iframe_dy"):
+        elif verif == "tcaptcha":
             # 极少数情况下仍弹腾讯滑块，走旧逻辑兜底
             logger.warning(f"用户 {user_label} 触发腾讯滑块验证码（兜底）")
             self.ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
@@ -485,7 +489,9 @@ class RewardPage:
             finally:
                 self.ctx.driver.switch_to.default_content()
         else:
-            logger.info(f"用户 {user_label} 未检测到验证组件，直接等待结果")
+            modal = self._modal_snapshot()
+            logger.error(f"用户 {user_label} 选完奖励后 20 秒未出现验证组件，弹窗状态: {modal}")
+            raise Exception(f"选完奖励后未出现人机验证组件，弹窗仍停留在：{modal or '未知'}")
 
         logger.info(f"用户 {user_label} 等待签到结果...")
         if not wait_sign_in_result(self.ctx):
@@ -503,6 +509,68 @@ class RewardPage:
             "current_points": current_points,
             "earned": earned,
         }
+
+    def _modal_snapshot(self) -> str:
+        """读奖励弹窗当前状态（标题/副标题/可见按钮文案），用于失败诊断。"""
+        try:
+            return str(
+                self.ctx.driver.execute_script(
+                    "const t=document.querySelector('.daily-check-in__title');"
+                    "const s=document.querySelector('.daily-check-in__status');"
+                    "const btns=Array.from(document.querySelectorAll('button'))"
+                    ".filter(function(b){const r=b.getBoundingClientRect();"
+                    "return r.width>0&&r.height>0;})"
+                    ".map(function(b){return (b.innerText||'').trim();})"
+                    ".filter(function(x){return x;}).slice(0,12);"
+                    "return JSON.stringify({title:t?(t.innerText||'').trim():null,"
+                    "status:s?(s.innerText||'').trim():null,buttons:btns});"
+                )
+                or ""
+            )
+        except Exception:
+            return ""
+
+    def _find_modal_confirm_button(self):
+        """找奖励弹窗里的确认按钮（选完奖励后点它才会弹出 Cap）。
+        排除奖励按钮本身（daily-check-in__reward）和签到任务按钮。"""
+        try:
+            return self.ctx.driver.execute_script(
+                "const btns=Array.from(document.querySelectorAll('button'));"
+                "const t=btns.find(function(b){"
+                "const x=(b.innerText||'').trim();"
+                "const cls=(typeof b.className==='string')?b.className:'';"
+                "if(cls.indexOf('daily-check-in__reward')>=0) return false;"
+                "if(cls.indexOf('daily-check-in-task')>=0) return false;"
+                "if(!/确认|立即领取|领取奖励/.test(x)) return false;"
+                "const r=b.getBoundingClientRect();"
+                "return !b.disabled&&r.width>0&&r.height>0;});"
+                "return t||null;"
+            )
+        except Exception:
+            return None
+
+    def _wait_verification_or_confirm(self, timeout: int = 20) -> str | None:
+        """选完奖励后等验证组件出现。返回 'cap' / 'tcaptcha'，或 None。
+        部分页面是两步：先选奖励，再点确认按钮才会弹出 Cap；轮询期间
+        若发现确认按钮就点它，再继续等。"""
+        user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.ctx.driver.find_elements(By.CSS_SELECTOR, "cap-widget"):
+                return "cap"
+            if self.ctx.driver.find_elements(By.ID, "tcaptcha_iframe_dy"):
+                return "tcaptcha"
+            confirm = self._find_modal_confirm_button()
+            if confirm is not None:
+                logger.info(f"用户 {user_label} 奖励弹窗出现确认按钮，点击确认")
+                try:
+                    confirm.click()
+                except Exception:
+                    self.ctx.driver.execute_script("arguments[0].click();", confirm)
+                time.sleep(1.0)
+                continue
+            time.sleep(0.5)
+        return None
 
     def handle_daily_reward(self, start_points: int) -> dict:
         user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
