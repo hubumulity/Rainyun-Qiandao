@@ -1,12 +1,15 @@
 """浏览器会话封装。"""
 
 import atexit
+import hashlib
 import logging
 import os
+import random
 import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
 import ddddocr
 from selenium import webdriver
@@ -43,6 +46,11 @@ class BrowserSession:
 
     def start(self) -> tuple[WebDriver, WebDriverWait, str]:
         driver = self._init_selenium()
+        # 作者原版：初始化后清掉全部 cookies，再由调用方按需加载
+        try:
+            driver.delete_all_cookies()
+        except Exception:
+            pass
         self._apply_stealth(driver)
         wait = WebDriverWait(driver, self.config.timeout)
         temp_dir = tempfile.mkdtemp(prefix="rainyun-")
@@ -76,6 +84,26 @@ class BrowserSession:
         except FileNotFoundError:
             logger.warning("未找到 Xvfb，回退到无头模式（Cap 验证可能失败，请安装 xvfb）")
 
+    @staticmethod
+    def _get_random_user_agent(account_id: str) -> str:
+        """作者原版：按当前时间推算 Chrome 版本，基于账号确定性选择 UA。
+
+        同一账号每次得到相同 UA，不同账号不同，避免写死版本号暴露自动化特征。
+        仅旧模式（非干净模式）使用；干净模式用 Chrome 原生 UA。
+        """
+        # Chrome 100 发布于 2022-03-29，约每 32 天一个大版本
+        base_date = datetime(2022, 3, 29).date()
+        current_ver = 100 + (datetime.now().date() - base_date).days // 32
+        user_agents = [
+            f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver}.0.0.0 Safari/537.36",
+            f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver - 1}.0.0.0 Safari/537.36",
+            f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver - 2}.0.0.0 Safari/537.36",
+            f"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{current_ver - 10}.0) Gecko/20100101 Firefox/{current_ver - 10}.0",
+            f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver}.0.0.0 Safari/537.36 Edg/{current_ver}.0.0.0",
+        ]
+        seed = int(hashlib.md5(account_id.encode()).hexdigest()[:8], 16)
+        return random.Random(seed).choice(user_agents)
+
     def _init_selenium(self) -> WebDriver:
         ops = Options()
         ops.add_argument("--no-sandbox")
@@ -104,6 +132,9 @@ class BrowserSession:
             ops.add_argument("--headless")
             ops.add_argument("--disable-gpu")
             ops.add_argument("--window-size=1920,1080")
+            # 作者原版：旧模式用按账号确定性生成的 UA
+            user_agent = self._get_random_user_agent(self.config.rainyun_user or "")
+            ops.add_argument(f"--user-agent={user_agent}")
             logger.info("已启用旧模式（无头+stealth，仅备用，Cap 可能失败）")
         if self.linux:
             # 低配模式：适用于 1核1G 小鸡

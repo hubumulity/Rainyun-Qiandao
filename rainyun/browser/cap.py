@@ -1,14 +1,18 @@
 """新版 Cap 人机验证（雨云签到页改版后）。
 
-参考 LMTXQ/Rainyun-QingLong 的签到逻辑：
+重写依据：LMTXQ/Rainyun-QingLong 的 RainYun/RainYun.py（commit 754eb8a），
+只按作者原版实现，不沿用之前 fork 里自行加的改法：
 
-- 签到不再是点「领取奖励」链接后过腾讯滑块，而是
-  ``button.daily-check-in-task``（看 ``.badge``）→ 弹窗选「500 积分」→
-  过 Cap（``<cap-widget>``，shadow DOM）→ 看 badge/弹窗状态确认。
+- 签到流程：``button.daily-check-in-task``（看 ``.badge``）→ 弹窗选
+  「500 积分」→ 过 Cap（``<cap-widget>``，shadow DOM）→ 看 badge/弹窗
+  状态确认。选完奖励后直接调 :func:`solve_cap_captcha`，它内部等组件
+  出现（``ctx.wait`` 超时），不存在“先轮询等组件、再点弹窗确认按钮”
+  这一步。
 - Cap 是 PoW 验证：点 shadowRoot 内的 ``.captcha-trigger`` 触发，
   浏览器用 worker 跑 PoW 计算；组件状态在 ``.captcha`` 的 ``data-state``
-  上（verifying / done / error）。此处只负责触发，不依赖组件内部
-  实现判断成功，成功与否由 :func:`wait_sign_in_result` 按业务状态判定。
+  上（verifying / done / error）。此处只负责触发，成功与否由业务状态
+  判定（:func:`wait_sign_in_result`），``gone``（组件被销毁）本身不
+  能作为成功或失败的依据。
 - 登录时腾讯滑块和 Cap 两种都可能出现，见 pages.LoginPage。
 """
 
@@ -100,7 +104,7 @@ def _login_server_hint(driver) -> str:
 
 
 def solve_cap_captcha(ctx: "RuntimeContext") -> bool:
-    """处理新版 Cap PoW 人机验证（shadow DOM 组件）。
+    """处理新版 Cap PoW 人机验证（shadow DOM 组件），作者原版。
 
     要点：
     1. 可点击的是 shadowRoot 内的 .captcha-trigger（role=button），
@@ -114,6 +118,7 @@ def solve_cap_captcha(ctx: "RuntimeContext") -> bool:
         logger.info("检测到 Cap 人机验证组件，准备点击触发")
 
         # 提升 solver worker 数；不宜占满全部核心，需给 instrumentation 脚本留出 CPU
+        # 作者固定为 2；此处读配置，默认值与作者一致。
         worker_count = getattr(ctx.config, "cap_worker_count", 2)
         worker_info = ctx.driver.execute_script(
             "const w=document.querySelector('cap-widget');"
@@ -158,13 +163,9 @@ def solve_cap_captcha(ctx: "RuntimeContext") -> bool:
 
         logger.info("已点击验证按钮，等待求解完成...")
 
-        # 记录 data-state 的每次变化：组件若在 verifying 中途被销毁（gone），
-        # 没有状态日志就无法区分是求解成功后被页面移除，还是求解中途失败被移除。
-        seen_states: list[str] = []
-
         def _cap_finished(driver):
             # data-state 设在 .captcha 容器上，取值仅有 verifying / done / error
-            st = driver.execute_script(
+            return driver.execute_script(
                 "const w=document.querySelector('cap-widget');"
                 "if(!w) return 'gone';"
                 "if(!w.shadowRoot) return 'pending';"
@@ -175,15 +176,12 @@ def solve_cap_captcha(ctx: "RuntimeContext") -> bool:
                 "if(st==='error') return 'error';"
                 "return 'pending';"
             )
-            if not seen_states or seen_states[-1] != st:
-                logger.info(f"Cap 组件状态: {st}")
-                seen_states.append(st)
-            return st
 
         def _wait_finished(driver):
             st = _cap_finished(driver)
             return st if st in ("done", "error", "gone") else False
 
+        # 作者固定等 60 秒；此处读配置，默认值与作者一致。
         cap_timeout = getattr(ctx.config, "cap_timeout", 60)
         try:
             state = WebDriverWait(ctx.driver, cap_timeout).until(_wait_finished)
@@ -205,7 +203,7 @@ def solve_cap_captcha(ctx: "RuntimeContext") -> bool:
 
 
 def wait_sign_in_result(ctx: "RuntimeContext") -> bool:
-    """等待签到结果。成功信号（任一即可）：
+    """等待签到结果，作者原版。成功信号（任一即可）：
     1. 签到卡片 badge 不再是「去签到」（父组件 refresh 后变为「已完成」）
     2. 签到弹窗标题变为「今日已签到」
     3. 签到弹窗状态文案出现「已领取」"""
@@ -239,7 +237,7 @@ def wait_sign_in_result(ctx: "RuntimeContext") -> bool:
         return False
 
     try:
-        # Cap 求解本身可能耗时较久，此处独立放宽到 cap_timeout 秒，避免过早判失败
+        # Cap 求解本身可能耗时较久，此处独立放宽到 60 秒，避免过早判失败
         cap_timeout = getattr(ctx.config, "cap_timeout", 60)
         WebDriverWait(ctx.driver, cap_timeout).until(_done)
         return True

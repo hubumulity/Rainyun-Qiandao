@@ -4,7 +4,8 @@ from selenium.webdriver.common.by import By
 
 # 定位符常量化 (让维护更简单)
 XPATH_CONFIG = {
-    "LOGIN_BTN": "//button[@type='submit' and contains(., '登') and contains(., '录')]",
+    # 作者原版登录按钮：//button[@type='submit' and contains(., '登')]
+    "LOGIN_BTN": "//button[@type='submit' and contains(., '登')]",
     # “每日签到”卡片根节点（便于读取卡片级文案，降低对局部结构的依赖）
     "SIGN_IN_CARD": "//div[contains(@class, 'card') and .//div[contains(@class, 'card-header') and .//span[contains(normalize-space(.), '每日签到')]]]",
     # “每日签到”卡片头部（不依赖按钮存在，用于读取当前状态文案）
@@ -15,9 +16,8 @@ XPATH_CONFIG = {
     # 每日签到任务按钮（CSS 选择器，用 By.CSS_SELECTOR 定位），内含 .badge：
     # 文案为「去签到」时才可签，否则（如「已完成」）即今日已签到。
     "SIGN_IN_TASK_BTN": "button.daily-check-in-task",
-    # 奖励选择弹窗：选「500 积分」；找不到该文案时退回选第一个奖励按钮
+    # 奖励选择弹窗：选「500 积分」（作者原版只认这一个，不回退选第一个）
     "REWARD_BTN_500": "//button[contains(@class,'daily-check-in__reward')][contains(., '500 积分')]",
-    "REWARD_BTN_ANY": "//button[contains(@class,'daily-check-in__reward')]",
     # 验证码相关定位符统一为 (By, selector) 结构，避免 ID/XPath 混用
     "CAPTCHA_SUBMIT": (By.XPATH, "//div[@id='tcStatus']/div[2]/div[2]/div/div"),
     "CAPTCHA_RELOAD": (By.ID, "reload"),

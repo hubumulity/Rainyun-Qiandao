@@ -26,9 +26,11 @@ CaptchaHandler = Callable[[RuntimeContext], bool]
 
 
 class LoginPage:
+    # 作者原版：登录失败时外层（sign_in_rainyun）重试 do_login 一次；
+    # 此处把一次完整登录（含重新打开登录页）记为一次尝试，最多两次。
     _LOGIN_MAX_ATTEMPTS = 2
-    _LOGIN_REDIRECT_WAIT_SECONDS = 20
-    _LOGIN_CAPTCHA_WAIT_SECONDS = 8
+    # 作者原版：提交后等跳转 10 秒；仍在登录页时重新点一次登录按钮，再等 10 秒。
+    _LOGIN_JUMP_WAIT_SECONDS = 10
 
     def __init__(
         self,
@@ -57,14 +59,13 @@ class LoginPage:
         return False
 
     def _submit_login_form(self, user: str, pwd: str, user_label: str) -> bool:
+        """作者原版：等登录表单出现，填账号密码，注入登录网络钩子后点登录。"""
         try:
             username = self.ctx.wait.until(EC.visibility_of_element_located((By.NAME, "login-field")))
             password = self.ctx.wait.until(EC.visibility_of_element_located((By.NAME, "login-password")))
             login_button = self.ctx.wait.until(
-                EC.visibility_of_element_located((By.XPATH, XPATH_CONFIG["LOGIN_BTN"]))
+                EC.element_to_be_clickable((By.XPATH, XPATH_CONFIG["LOGIN_BTN"]))
             )
-            username.clear()
-            password.clear()
             username.send_keys(user)
             password.send_keys(pwd)
             # 提交前注入网络钩子，捕获登录接口的响应体，便于定位登录失败原因
@@ -75,21 +76,26 @@ class LoginPage:
             logger.error(f"用户 {user_label} 页面加载超时，请尝试延长超时时间或切换到国内网络环境！")
             return False
 
-    def _handle_login_captcha(self, user_label: str, wait_seconds: int) -> bool:
-        """同时观察腾讯滑块、Cap 验证码是否出现，以及 URL 是否已离开登录页。
-        旧版只等 tcaptcha_iframe_dy，新版登录也可能弹 Cap。"""
+    def _handle_login_captcha(self, user_label: str) -> bool:
+        """作者原版：同时观察腾讯滑块、Cap 验证码是否出现，以及 URL 是否已离开登录页。
+
+        轮询上限为 config.timeout（作者默认 20 秒），每 0.5 秒查一次。
+        Cap 通过后若页面有 OK/确定/确认按钮就点它，找不到则交给后续
+        重新提交；腾讯滑块走 captcha_handler。
+        """
         try:
-            deadline = time.time() + wait_seconds
+            deadline = time.time() + self.ctx.config.timeout
             while time.time() < deadline:
                 if self.ctx.driver.find_elements(By.ID, "tcaptcha_iframe_dy"):
                     logger.warning(f"用户 {user_label} 触发腾讯滑块验证码！")
                     self.ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
                     try:
                         if not self.captcha_handler(self.ctx):
-                            logger.error(f"用户 {user_label} 登录验证码识别失败")
+                            logger.error(f"用户 {user_label} 登录验证码处理失败")
                             return False
                     finally:
                         self.ctx.driver.switch_to.default_content()
+                    logger.info(f"用户 {user_label} 登录验证码处理成功")
                     return True
                 if self.ctx.driver.find_elements(By.CSS_SELECTOR, "cap-widget"):
                     logger.warning(f"用户 {user_label} 触发 Cap 人机验证！")
@@ -97,23 +103,21 @@ class LoginPage:
                         logger.error(f"用户 {user_label} Cap 人机验证处理失败")
                         return False
                     logger.info(f"用户 {user_label} Cap 人机验证处理成功")
-                    # 部分场景验证通过后仍需点弹窗确认，找不到则交给后续重新提交
-                    try:
-                        self.ctx.driver.execute_script(
-                            "const btns=Array.from(document.querySelectorAll('button'));"
-                            "const t=btns.find(function(b){"
-                            "const x=(b.innerText||'').trim();"
-                            "const r=b.getBoundingClientRect();"
-                            "return (x==='OK'||x==='确定'||x==='确认')&&!b.disabled&&r.width>0&&r.height>0;});"
-                            "if(t){t.click();}"
-                        )
-                    except Exception:
-                        pass
+                    ok_clicked = self.ctx.driver.execute_script(
+                        "const btns=Array.from(document.querySelectorAll('button'));"
+                        "const t=btns.find(function(b){"
+                        "const x=(b.innerText||'').trim();"
+                        "const r=b.getBoundingClientRect();"
+                        "return (x==='OK'||x==='确定'||x==='确认')&&!b.disabled&&r.width>0&&r.height>0;});"
+                        "if(t){t.click();return true;} return false;"
+                    )
+                    if ok_clicked:
+                        logger.info(f"用户 {user_label} 已点击人机验证弹窗确认按钮")
                     return True
                 if "/auth/login" not in self.ctx.driver.current_url:
                     return True
                 time.sleep(0.5)
-            logger.info(f"用户 {user_label} 未触发验证码")
+            logger.info(f"用户 {user_label} 未触发登录验证码")
             return True
         finally:
             try:
@@ -121,50 +125,74 @@ class LoginPage:
             except Exception:
                 pass
 
-    def _wait_login_redirect(self) -> bool:
-        wait_seconds = max(self.ctx.config.timeout, self._LOGIN_REDIRECT_WAIT_SECONDS)
-        redirect_wait = WebDriverWait(self.ctx.driver, wait_seconds, poll_frequency=0.5)
-        try:
-            redirect_wait.until(EC.url_contains("dashboard"))
-            return True
-        except TimeoutException:
-            return False
+    def _wait_login_jump(self, wait_seconds: int | None = None) -> bool:
+        """作者原版：等 URL 离开登录页（跳转完成即视为已提交）。"""
+        if wait_seconds is None:
+            wait_seconds = self._LOGIN_JUMP_WAIT_SECONDS
+        deadline = time.time() + wait_seconds
+        while time.time() < deadline and "/auth/login" in self.ctx.driver.current_url:
+            time.sleep(0.5)
+        return "/auth/login" not in self.ctx.driver.current_url
 
-    def login(self, user: str, pwd: str) -> bool:
-        """执行登录流程。"""
-        user_label = self.ctx.config.display_name or user
+    def _do_login_once(self, user: str, pwd: str, user_label: str) -> bool:
+        """作者原版 do_login 的一次完整尝试：打开登录页 → 提交 → 验
+        证 → 等跳转 → 仍在登录页则重新点一次登录按钮 → 核对 dashboard。"""
         logger.info(f"用户 {user_label} 发起登录请求")
         self.ctx.driver.get(build_app_url(self.ctx.config, "/auth/login"))
+        logger.info(f"用户 {user_label} 当前页面标题: {self.ctx.driver.title}")
+        logger.info(f"用户 {user_label} 当前页面URL: {self.ctx.driver.current_url}")
+
+        if not self._submit_login_form(user, pwd, user_label):
+            return False
+        logger.info(f"用户 {user_label} 正在登录中，耗时较长请稍等……")
+
+        if not self._handle_login_captcha(user_label):
+            return False
+
+        self._wait_login_jump()
+        # 仍停留在登录页时重新提交一次，兼容前端未接收点击的情况
+        if "/auth/login" in self.ctx.driver.current_url:
+            logger.warning(f"用户 {user_label} 仍在登录页，尝试重新点击登录按钮...")
+            try:
+                self.ctx.driver.find_element(
+                    By.XPATH, "//button[@type='submit' and contains(., '登')]"
+                ).click()
+                self._wait_login_jump()
+            except Exception as e:
+                logger.warning(f"用户 {user_label} 重新点击登录按钮失败: {e}")
+
+        current_url = self.ctx.driver.current_url
+        logger.info(f"用户 {user_label} 跳转后URL: {current_url}")
+        if "dashboard" not in current_url:
+            logger.error(f"用户 {user_label} 登录失败！未跳转到控制台页面")
+            logger.error(f"用户 {user_label} 当前URL: {current_url}")
+            logger.error(
+                f"用户 {user_label} 服务端响应: "
+                f"{_login_server_hint(self.ctx.driver) or '（未捕获到登录接口响应）'}"
+            )
+            return False
+
+        try:
+            user_elem = self.ctx.driver.find_element(
+                By.XPATH, '//*[@id="app"]/div[1]/nav/div[1]/ul/div[6]/li/a/div/div/p'
+            )
+            logger.info(f"用户 {user_label} 账号登录成功: {user_elem.text.strip()}")
+        except Exception:
+            logger.info(f"用户 {user_label} 登录成功！")
+        return True
+
+    def login(self, user: str, pwd: str) -> bool:
+        """执行登录流程。作者原版：登录失败重试一次，规避偶发的渲染/网络抖动。"""
+        user_label = self.ctx.config.display_name or user
         for attempt in range(1, self._LOGIN_MAX_ATTEMPTS + 1):
-            if not self._submit_login_form(user, pwd, user_label):
-                return False
-
-            captcha_wait_seconds = max(self.ctx.config.timeout, self._LOGIN_CAPTCHA_WAIT_SECONDS)
-            if attempt > 1:
-                captcha_wait_seconds = self._LOGIN_CAPTCHA_WAIT_SECONDS
-
-            if not self._handle_login_captcha(user_label, wait_seconds=captcha_wait_seconds):
-                return False
-
-            time.sleep(2)  # 给页面一点点缓冲时间
-            if self._wait_login_redirect():
-                logger.info(f"用户 {user_label} 登录成功！")
+            if self._do_login_once(user, pwd, user_label):
                 save_cookies(self.ctx.driver, self.ctx.config)
                 return True
-
-            current_url = self.ctx.driver.current_url
-            if attempt < self._LOGIN_MAX_ATTEMPTS and "/auth/login" in current_url:
-                logger.warning(
-                    "用户 %s 第 %s 次登录后仍停留登录页，自动重试一次。当前 URL: %s",
-                    user_label,
-                    attempt,
-                    current_url,
-                )
-                continue
-            break
+            if attempt < self._LOGIN_MAX_ATTEMPTS:
+                logger.warning(f"用户 {user_label} 登录失败，准备重试一次...")
+                time.sleep(3)
 
         logger.error(f"用户 {user_label} 登录超时或失败！当前 URL: {self.ctx.driver.current_url}")
-        logger.error(f"用户 {user_label} 服务端响应: {_login_server_hint(self.ctx.driver) or '（未捕获到登录接口响应）'}")
         return False
 
 
@@ -413,18 +441,23 @@ class RewardPage:
         time.sleep(60)
         return self._log_points(start_points)
 
-    def _try_new_sign_in(self, start_points: int, attempt: int = 1) -> dict | None:
-        """新版签到流程（雨云改版后，参考 LMTXQ/Rainyun-QingLong）：
-        button.daily-check-in-task（看 .badge）→ 弹窗选「500 积分」→
-        Cap 人机验证 → 等 badge/弹窗状态确认。
-        返回 None 表示页面上没有新版签到按钮，调用方应走旧版兜底流程。
-        验证/结果确认失败时刷新页面重试一次（Cap 求解有偶发性，参考
-        项目登录失败重试一次的做法；递归入口会重新读 badge，已签到
-        会直接返回 already_signed，不会重复领取）。
+    def _try_new_sign_in(self, start_points: int) -> dict | None:
+        """新版签到流程，作者原版（LMTXQ/Rainyun-QingLong do_sign_in）：
+        打开奖励页 → button.daily-check-in-task（看 .badge）→ 弹窗选
+        「500 积分」→ 直接调 solve_cap_captcha → 等 badge/弹窗状态确认。
+        返回 None 表示页面上没有新版签到按钮，调用方应走旧版兜底流程；
+        其余失败直接抛异常（作者签到失败不重试、不刷新、不回退旧流程）。
         """
         user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
+        logger.info("🌐 访问赚取积分页: https://app.rainyun.com/account/reward/earn")
+        self.ctx.driver.get(build_app_url(self.ctx.config, self._REWARD_PAGE_PATH))
+        self.ctx.driver.implicitly_wait(5)
+        logger.info(f"用户 {user_label} 当前页面URL: {self.ctx.driver.current_url}")
+        logger.info(f"用户 {user_label} 当前页面标题: {self.ctx.driver.title}")
+
+        logger.info(f"用户 {user_label} 查找每日签到按钮...")
         try:
-            sign_btn = WebDriverWait(self.ctx.driver, 10, poll_frequency=0.5).until(
+            sign_btn = self.ctx.wait.until(
                 EC.element_to_be_clickable(
                     (By.CSS_SELECTOR, XPATH_CONFIG["SIGN_IN_TASK_BTN"])
                 )
@@ -433,13 +466,9 @@ class RewardPage:
             logger.info(f"用户 {user_label} 未找到新版签到按钮，走旧版兜底流程")
             return None
 
-        try:
-            badge = sign_btn.find_element(By.CSS_SELECTOR, ".badge")
-            status_text = badge.text.strip()
-        except Exception:
-            status_text = (sign_btn.text or "").strip()
-        logger.info(f"用户 {user_label} 新版签到状态: {status_text}")
-
+        badge = sign_btn.find_element(By.CSS_SELECTOR, ".badge")
+        status_text = badge.text.strip()
+        logger.info(f"用户 {user_label} 签到状态: {status_text}")
         if status_text != "去签到":
             logger.info(f"用户 {user_label} {status_text}，无需重复签到")
             current_points, earned = self._log_points(start_points)
@@ -450,72 +479,37 @@ class RewardPage:
             }
 
         logger.info(f"用户 {user_label} 点击每日签到，打开奖励选择弹窗")
-        try:
-            self.ctx.driver.execute_script(
-                "arguments[0].scrollIntoView({block:'center'});", sign_btn
-            )
-            sign_btn.click()
-        except Exception:
-            self.ctx.driver.execute_script("arguments[0].click();", sign_btn)
+        self.ctx.driver.execute_script(
+            "arguments[0].scrollIntoView({block:'center'});", sign_btn
+        )
+        sign_btn.click()
 
-        # 选择今日奖励：500 积分；若文案变动则退回选第一个奖励按钮
+        # 选择今日奖励：500 积分
         logger.info(f"用户 {user_label} 等待奖励选择弹窗...")
         try:
-            reward_btn = WebDriverWait(self.ctx.driver, 10, poll_frequency=0.5).until(
+            reward_btn = self.ctx.wait.until(
                 EC.element_to_be_clickable((By.XPATH, XPATH_CONFIG["REWARD_BTN_500"]))
             )
-            logger.info(f"用户 {user_label} 选择奖励: 500 积分")
         except TimeoutException:
-            logger.warning(f"用户 {user_label} 未找到「500 积分」奖励按钮，改选第一个奖励按钮")
-            reward_btn = WebDriverWait(self.ctx.driver, 10, poll_frequency=0.5).until(
-                EC.element_to_be_clickable((By.XPATH, XPATH_CONFIG["REWARD_BTN_ANY"]))
-            )
-            logger.info(f"用户 {user_label} 选择奖励: {(reward_btn.text or '').strip()}")
+            logger.error(f"用户 {user_label} 签到元素定位超时（页面结构可能再次变化）")
+            raise Exception("签到元素定位超时（页面结构可能再次变化）")
+        logger.info(f"用户 {user_label} 选择奖励: 500 积分")
         reward_btn.click()
 
-        # 新版签到走 Cap 人机验证，不再是腾讯滑块。
-        # 注意：不能在点完奖励后立刻查一次就下结论——Cap 组件可能延迟挂载，
-        # 奖励弹窗也可能是两步（选奖励 → 点确认按钮才弹 Cap）。实测 2026-12-10
-        # 两次失败都是立刻查不到组件、弹窗 60 秒仍停在「选择今日奖励」。
-        try:
-            logger.info(f"用户 {user_label} 触发人机验证")
-            verif = self._wait_verification_or_confirm()
-            if verif == "cap":
-                if not solve_cap_captcha(self.ctx):
-                    raise Exception("人机验证失败")
-            elif verif == "tcaptcha":
-                # 极少数情况下仍弹腾讯滑块，走旧逻辑兜底
-                logger.warning(f"用户 {user_label} 触发腾讯滑块验证码（兜底）")
-                self.ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
-                try:
-                    if not self.captcha_handler(self.ctx):
-                        raise Exception("腾讯滑块验证码处理失败")
-                finally:
-                    self.ctx.driver.switch_to.default_content()
-            else:
-                modal = self._modal_snapshot()
-                logger.error(f"用户 {user_label} 选完奖励后 20 秒未出现验证组件，弹窗状态: {modal}")
-                raise Exception(f"选完奖励后未出现人机验证组件，弹窗仍停留在：{modal or '未知'}")
+        # 处理 Cap 人机验证：作者原版直接调 solve_cap_captcha，它内部等
+        # 组件出现；不先轮询、不点弹窗确认按钮、不做腾讯滑块兜底。
+        logger.info(f"用户 {user_label} 触发人机验证")
+        if not solve_cap_captcha(self.ctx):
+            logger.error(f"用户 {user_label} 人机验证失败")
+            raise Exception("人机验证失败")
 
-            logger.info(f"用户 {user_label} 等待签到结果...")
-            if not wait_sign_in_result(self.ctx):
-                # Cap 求解后状态未变，但旧版卡片头可能已显示完成，再确认一次
-                done_pattern = self._detect_daily_sign_done_pattern()
-                if not done_pattern:
-                    raise Exception("签到结果确认失败（状态未变更）")
-                logger.info(f"用户 {user_label} 签到成功（每日签到模块检测到：{done_pattern}）")
-            else:
-                logger.info(f"用户 {user_label} 签到奖励领取成功")
-        except Exception as e:
-            if attempt < 2:
-                logger.warning(
-                    f"用户 {user_label} 第 {attempt} 次签到未确认（{e}），刷新奖励页重试一次"
-                )
-                self.ctx.driver.refresh()
-                if self._wait_daily_sign_section_ready(timeout=max(self.ctx.config.timeout, 15)):
-                    return self._try_new_sign_in(start_points, attempt + 1)
-            raise
+        # 等待签到结果
+        logger.info(f"用户 {user_label} 等待签到结果...")
+        if not wait_sign_in_result(self.ctx):
+            logger.error(f"用户 {user_label} 签到结果确认失败（状态未变更）")
+            raise Exception("签到结果确认失败（状态未变更）")
 
+        logger.info(f"用户 {user_label} 签到奖励领取成功")
         current_points, earned = self._log_points_after_sign(start_points)
         return {
             "status": "signed",
@@ -523,70 +517,14 @@ class RewardPage:
             "earned": earned,
         }
 
-    def _modal_snapshot(self) -> str:
-        """读奖励弹窗当前状态（标题/副标题/可见按钮文案），用于失败诊断。"""
-        try:
-            return str(
-                self.ctx.driver.execute_script(
-                    "const t=document.querySelector('.daily-check-in__title');"
-                    "const s=document.querySelector('.daily-check-in__status');"
-                    "const btns=Array.from(document.querySelectorAll('button'))"
-                    ".filter(function(b){const r=b.getBoundingClientRect();"
-                    "return r.width>0&&r.height>0;})"
-                    ".map(function(b){return (b.innerText||'').trim();})"
-                    ".filter(function(x){return x;}).slice(0,12);"
-                    "return JSON.stringify({title:t?(t.innerText||'').trim():null,"
-                    "status:s?(s.innerText||'').trim():null,buttons:btns});"
-                )
-                or ""
-            )
-        except Exception:
-            return ""
-
-    def _find_modal_confirm_button(self):
-        """找奖励弹窗里的确认按钮（选完奖励后点它才会弹出 Cap）。
-        排除奖励按钮本身（daily-check-in__reward）和签到任务按钮。"""
-        try:
-            return self.ctx.driver.execute_script(
-                "const btns=Array.from(document.querySelectorAll('button'));"
-                "const t=btns.find(function(b){"
-                "const x=(b.innerText||'').trim();"
-                "const cls=(typeof b.className==='string')?b.className:'';"
-                "if(cls.indexOf('daily-check-in__reward')>=0) return false;"
-                "if(cls.indexOf('daily-check-in-task')>=0) return false;"
-                "if(!/确认|立即领取|领取奖励/.test(x)) return false;"
-                "const r=b.getBoundingClientRect();"
-                "return !b.disabled&&r.width>0&&r.height>0;});"
-                "return t||null;"
-            )
-        except Exception:
-            return None
-
-    def _wait_verification_or_confirm(self, timeout: int = 20) -> str | None:
-        """选完奖励后等验证组件出现。返回 'cap' / 'tcaptcha'，或 None。
-        部分页面是两步：先选奖励，再点确认按钮才会弹出 Cap；轮询期间
-        若发现确认按钮就点它，再继续等。"""
-        user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.ctx.driver.find_elements(By.CSS_SELECTOR, "cap-widget"):
-                return "cap"
-            if self.ctx.driver.find_elements(By.ID, "tcaptcha_iframe_dy"):
-                return "tcaptcha"
-            confirm = self._find_modal_confirm_button()
-            if confirm is not None:
-                logger.info(f"用户 {user_label} 奖励弹窗出现确认按钮，点击确认")
-                try:
-                    confirm.click()
-                except Exception:
-                    self.ctx.driver.execute_script("arguments[0].click();", confirm)
-                time.sleep(1.0)
-                continue
-            time.sleep(0.5)
-        return None
-
     def handle_daily_reward(self, start_points: int) -> dict:
         user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
+        # 新版主路径（作者原版）：选奖励 + Cap 验证；页面上没有新版按钮
+        # 时返回 None，再走下面的旧版兜底流程。
+        new_result = self._try_new_sign_in(start_points)
+        if new_result is not None:
+            return new_result
+
         opened = self.open()
         if not opened:
             logger.warning("用户 %s 奖励页 URL 未及时命中，当前 URL: %s", user_label, self.ctx.driver.current_url)
@@ -623,11 +561,9 @@ class RewardPage:
                     snapshot["header_text"],
                     snapshot["card_excerpt"],
                 )
-                # 就绪检查没通过也别直接判死刑：新版按钮可能不在旧结构里，
-                # 先试一次新版签到，成功就直接返回，失败再报加载超时
-                new_result = self._try_new_sign_in(start_points)
-                if new_result is not None:
-                    return new_result
+                # 就绪检查没通过也别直接判死刑的旧逻辑已随作者原版主路径前移而
+                # 失效：新版流程在 handle_daily_reward 开头已试过并返回了 None
+                #（无新版按钮），此处直接报加载超时。
                 raise Exception("奖励页加载超时：未找到每日签到模块，可能页面结构已变更")
 
         done_pattern = self._detect_daily_sign_done_pattern()
@@ -642,11 +578,8 @@ class RewardPage:
                 "earned": earned,
             }
 
-        # 新版主路径：选奖励 + Cap 验证；页面上没有新版按钮时返回 None，走旧版兜底
-        new_result = self._try_new_sign_in(start_points)
-        if new_result is not None:
-            return new_result
-
+        # 新版主路径已在 handle_daily_reward 开头试过（返回 None 才走到
+        # 这里），下面是页面上没有新版按钮时的旧版兜底流程。
         try:
             # 使用显式等待寻找可点击按钮（只针对“每日签到”模块内的领取按钮）
             earn = self.ctx.wait.until(EC.element_to_be_clickable((By.XPATH, XPATH_CONFIG["SIGN_IN_BTN"])))
@@ -723,15 +656,42 @@ class RewardPage:
             "earned": earned,
         }
 
+    def get_user_points_by_local(self) -> int:
+        """作者原版 get_user_points_by_local：从奖励页 h3 读积分。
+
+        新页面结构：积分 h3 文本形如 "43,284 分  提现¥"；仅按 contains(., '分')
+        会命中「积分」等纯标题（无数字），translate 将数字统一映射为 0
+        再判断是否含 0，即可筛出含数字的积分节点。
+        """
+        user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
+        logger.info("🌐 访问赚取积分页: https://app.rainyun.com/account/reward/earn")
+        self.ctx.driver.get(build_app_url(self.ctx.config, self._REWARD_PAGE_PATH))
+        self.ctx.driver.implicitly_wait(5)
+        points_elem = self.ctx.wait.until(EC.presence_of_element_located(
+            (By.XPATH, "//h3[contains(., '分') and contains(translate(., '0123456789', '0000000000'), '0')]")
+        ))
+        # 积分数字由接口返回后渲染，元素出现时文本可能仍是空串，等文本真正含数字再取值
+        self.ctx.wait.until(lambda d: re.findall(r"\d+", points_elem.text))
+        current_points = int("".join(re.findall(r"\d+", points_elem.text)))
+        logger.info(
+            f"用户 {user_label} 当前积分: {current_points} "
+            f"（约 {current_points / self.ctx.config.points_to_cny_rate:.2f} 元）"
+        )
+        return current_points
+
     def _log_points(self, start_points: int) -> tuple[int | None, int | None]:
         user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
         try:
             current_points = self.ctx.api.get_user_points()
-            earned = current_points - start_points
-            logger.info(
-                f"用户 {user_label} 当前剩余积分: {current_points} (本次获得 {earned} 分) | 约为 {current_points / self.ctx.config.points_to_cny_rate:.2f} 元"
-            )
-            return current_points, earned
         except Exception:
-            logger.info(f"用户 {user_label} 无法通过 API 获取当前积分信息")
-            return None, None
+            # 作者原版：未配 API Key 或 API 查积分失败时走页面识别
+            try:
+                current_points = self.get_user_points_by_local()
+            except Exception:
+                logger.info(f"用户 {user_label} 无法通过 API 获取当前积分信息")
+                return None, None
+        earned = current_points - start_points
+        logger.info(
+            f"用户 {user_label} 当前剩余积分: {current_points} (本次获得 {earned} 分) | 约为 {current_points / self.ctx.config.points_to_cny_rate:.2f} 元"
+        )
+        return current_points, earned
