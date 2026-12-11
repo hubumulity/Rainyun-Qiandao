@@ -413,11 +413,14 @@ class RewardPage:
         time.sleep(60)
         return self._log_points(start_points)
 
-    def _try_new_sign_in(self, start_points: int) -> dict | None:
+    def _try_new_sign_in(self, start_points: int, attempt: int = 1) -> dict | None:
         """新版签到流程（雨云改版后，参考 LMTXQ/Rainyun-QingLong）：
         button.daily-check-in-task（看 .badge）→ 弹窗选「500 积分」→
         Cap 人机验证 → 等 badge/弹窗状态确认。
         返回 None 表示页面上没有新版签到按钮，调用方应走旧版兜底流程。
+        验证/结果确认失败时刷新页面重试一次（Cap 求解有偶发性，参考
+        项目登录失败重试一次的做法；递归入口会重新读 badge，已签到
+        会直接返回 already_signed，不会重复领取）。
         """
         user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
         try:
@@ -474,34 +477,44 @@ class RewardPage:
         # 注意：不能在点完奖励后立刻查一次就下结论——Cap 组件可能延迟挂载，
         # 奖励弹窗也可能是两步（选奖励 → 点确认按钮才弹 Cap）。实测 2026-12-10
         # 两次失败都是立刻查不到组件、弹窗 60 秒仍停在「选择今日奖励」。
-        logger.info(f"用户 {user_label} 触发人机验证")
-        verif = self._wait_verification_or_confirm()
-        if verif == "cap":
-            if not solve_cap_captcha(self.ctx):
-                raise Exception("人机验证失败")
-        elif verif == "tcaptcha":
-            # 极少数情况下仍弹腾讯滑块，走旧逻辑兜底
-            logger.warning(f"用户 {user_label} 触发腾讯滑块验证码（兜底）")
-            self.ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
-            try:
-                if not self.captcha_handler(self.ctx):
-                    raise Exception("腾讯滑块验证码处理失败")
-            finally:
-                self.ctx.driver.switch_to.default_content()
-        else:
-            modal = self._modal_snapshot()
-            logger.error(f"用户 {user_label} 选完奖励后 20 秒未出现验证组件，弹窗状态: {modal}")
-            raise Exception(f"选完奖励后未出现人机验证组件，弹窗仍停留在：{modal or '未知'}")
+        try:
+            logger.info(f"用户 {user_label} 触发人机验证")
+            verif = self._wait_verification_or_confirm()
+            if verif == "cap":
+                if not solve_cap_captcha(self.ctx):
+                    raise Exception("人机验证失败")
+            elif verif == "tcaptcha":
+                # 极少数情况下仍弹腾讯滑块，走旧逻辑兜底
+                logger.warning(f"用户 {user_label} 触发腾讯滑块验证码（兜底）")
+                self.ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
+                try:
+                    if not self.captcha_handler(self.ctx):
+                        raise Exception("腾讯滑块验证码处理失败")
+                finally:
+                    self.ctx.driver.switch_to.default_content()
+            else:
+                modal = self._modal_snapshot()
+                logger.error(f"用户 {user_label} 选完奖励后 20 秒未出现验证组件，弹窗状态: {modal}")
+                raise Exception(f"选完奖励后未出现人机验证组件，弹窗仍停留在：{modal or '未知'}")
 
-        logger.info(f"用户 {user_label} 等待签到结果...")
-        if not wait_sign_in_result(self.ctx):
-            # Cap 求解后状态未变，但旧版卡片头可能已显示完成，再确认一次
-            done_pattern = self._detect_daily_sign_done_pattern()
-            if not done_pattern:
-                raise Exception("签到结果确认失败（状态未变更）")
-            logger.info(f"用户 {user_label} 签到成功（每日签到模块检测到：{done_pattern}）")
-        else:
-            logger.info(f"用户 {user_label} 签到奖励领取成功")
+            logger.info(f"用户 {user_label} 等待签到结果...")
+            if not wait_sign_in_result(self.ctx):
+                # Cap 求解后状态未变，但旧版卡片头可能已显示完成，再确认一次
+                done_pattern = self._detect_daily_sign_done_pattern()
+                if not done_pattern:
+                    raise Exception("签到结果确认失败（状态未变更）")
+                logger.info(f"用户 {user_label} 签到成功（每日签到模块检测到：{done_pattern}）")
+            else:
+                logger.info(f"用户 {user_label} 签到奖励领取成功")
+        except Exception as e:
+            if attempt < 2:
+                logger.warning(
+                    f"用户 {user_label} 第 {attempt} 次签到未确认（{e}），刷新奖励页重试一次"
+                )
+                self.ctx.driver.refresh()
+                if self._wait_daily_sign_section_ready(timeout=max(self.ctx.config.timeout, 15)):
+                    return self._try_new_sign_in(start_points, attempt + 1)
+            raise
 
         current_points, earned = self._log_points_after_sign(start_points)
         return {

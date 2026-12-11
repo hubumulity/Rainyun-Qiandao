@@ -158,9 +158,13 @@ def solve_cap_captcha(ctx: "RuntimeContext") -> bool:
 
         logger.info("已点击验证按钮，等待求解完成...")
 
+        # 记录 data-state 的每次变化：组件若在 verifying 中途被销毁（gone），
+        # 没有状态日志就无法区分是求解成功后被页面移除，还是求解中途失败被移除。
+        seen_states: list[str] = []
+
         def _cap_finished(driver):
             # data-state 设在 .captcha 容器上，取值仅有 verifying / done / error
-            return driver.execute_script(
+            st = driver.execute_script(
                 "const w=document.querySelector('cap-widget');"
                 "if(!w) return 'gone';"
                 "if(!w.shadowRoot) return 'pending';"
@@ -171,6 +175,10 @@ def solve_cap_captcha(ctx: "RuntimeContext") -> bool:
                 "if(st==='error') return 'error';"
                 "return 'pending';"
             )
+            if not seen_states or seen_states[-1] != st:
+                logger.info(f"Cap 组件状态: {st}")
+                seen_states.append(st)
+            return st
 
         def _wait_finished(driver):
             st = _cap_finished(driver)
