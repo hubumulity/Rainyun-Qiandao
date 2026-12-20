@@ -275,7 +275,19 @@ class MultiAccountRunner:
                     logger.warning("用户 %s 获取初始积分失败: %s", user_label, exc)
 
             login_page = LoginPage(ctx, captcha_handler=process_captcha)
-            reward_page = RewardPage(ctx, captcha_handler=process_captcha)
+
+            def _relogin() -> bool:
+                # 积分页被弹回（Cookie 会话半失效）时清 Cookie 重新登录，
+                # login 成功会覆盖保存新 Cookie。
+                try:
+                    driver.delete_all_cookies()
+                except Exception as exc:
+                    logger.warning("用户 %s 清理 cookies 失败: %s", user_label, exc)
+                return login_page.login(config.rainyun_user, config.rainyun_pwd)
+
+            reward_page = RewardPage(
+                ctx, captcha_handler=process_captcha, relogin_handler=_relogin
+            )
 
             logged_in = False
             if load_cookies(ctx.driver, ctx.config):

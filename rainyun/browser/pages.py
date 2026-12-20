@@ -25,6 +25,20 @@ logger = logging.getLogger(__name__)
 CaptchaHandler = Callable[[RuntimeContext], bool]
 
 
+class RewardPageBounced(Exception):
+    """访问赚取积分页被路由守卫弹回（dashboard/登录页）。
+
+    实测（2026-12-20）：Cookie 恢复的会话能过 dashboard 登录检查，
+    但进 /account/reward/earn 被弹回 /dashboard，三种导航方式均如此；
+    重新登录后同页正常。此时应清 Cookie 重新登录，而不是在
+    dashboard 上跑旧版兜底找不存在的旧卡片结构。
+    """
+
+    def __init__(self, current_url: str) -> None:
+        super().__init__(current_url)
+        self.current_url = current_url
+
+
 class LoginPage:
     # 作者原版：登录失败时外层（sign_in_rainyun）重试 do_login 一次；
     # 此处把一次完整登录（含重新打开登录页）记为一次尝试，最多两次。
@@ -207,9 +221,28 @@ class RewardPage:
     _DAILY_SIGN_SECTION_WAIT_SECONDS = 25
     _DAILY_SIGN_DONE_WAIT_SECONDS = 12
 
-    def __init__(self, ctx: RuntimeContext, captcha_handler: CaptchaHandler) -> None:
+    def __init__(
+        self,
+        ctx: RuntimeContext,
+        captcha_handler: CaptchaHandler,
+        relogin_handler: Callable[[], bool] | None = None,
+    ) -> None:
         self.ctx = ctx
         self.captcha_handler = captcha_handler
+        # 赚取积分页被弹回时清 Cookie 重新登录的回调（调用方注入，
+        # 内部应 delete_all_cookies 后走 LoginPage.login，成功会
+        # 覆盖保存新 Cookie）。未注入时弹回直接报错。
+        self.relogin_handler = relogin_handler
+
+    def _page_text_excerpt(self, limit: int = 200) -> str:
+        """当前页面可见文字摘要，用于导航失败诊断。"""
+        try:
+            text = self.ctx.driver.execute_script(
+                "return document.body ? document.body.innerText : '';"
+            ) or ""
+        except Exception:
+            return ""
+        return re.sub(r"\s+", " ", str(text)).strip()[:limit]
 
     def _wait_reward_page_url(self, timeout: int | None = None) -> bool:
         if timeout is None:
@@ -445,7 +478,9 @@ class RewardPage:
         """新版签到流程，作者原版（LMTXQ/Rainyun-QingLong do_sign_in）：
         打开奖励页 → button.daily-check-in-task（看 .badge）→ 弹窗选
         「500 积分」→ 直接调 solve_cap_captcha → 等 badge/弹窗状态确认。
-        返回 None 表示页面上没有新版签到按钮，调用方应走旧版兜底流程；
+        返回 None 表示已在赚取积分页但页面上没有新版签到按钮，调用方
+        应走旧版兜底流程；若访问积分页被弹回 dashboard/登录页则抛
+        RewardPageBounced，由调用方清 Cookie 重新登录后重试；
         其余失败直接抛异常（作者签到失败不重试、不刷新、不回退旧流程）。
         """
         user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
@@ -463,6 +498,15 @@ class RewardPage:
                 )
             )
         except TimeoutException:
+            current_url = self.ctx.driver.current_url or ""
+            if self._REWARD_PAGE_PATH not in current_url:
+                logger.warning(
+                    "用户 %s 访问赚取积分页被弹回: current=%s, page_text=%s",
+                    user_label,
+                    current_url,
+                    self._page_text_excerpt(),
+                )
+                raise RewardPageBounced(current_url)
             logger.info(f"用户 {user_label} 未找到新版签到按钮，走旧版兜底流程")
             return None
 
@@ -520,14 +564,42 @@ class RewardPage:
     def handle_daily_reward(self, start_points: int) -> dict:
         user_label = self.ctx.config.display_name or self.ctx.config.rainyun_user
         # 新版主路径（作者原版）：选奖励 + Cap 验证；页面上没有新版按钮
-        # 时返回 None，再走下面的旧版兜底流程。
-        new_result = self._try_new_sign_in(start_points)
+        # 时返回 None，再走下面的旧版兜底流程。访问积分页被弹回
+        # dashboard/登录页说明 Cookie 会话半失效：清 Cookie 重新登录
+        # 后重试新版主路径一次，仍弹回则快速失败，不跑旧版兜底。
+        try:
+            new_result = self._try_new_sign_in(start_points)
+        except RewardPageBounced as bounced:
+            if self.relogin_handler is None:
+                raise Exception(
+                    "赚取积分页被重定向到 "
+                    f"{bounced.current_url}，Cookie 会话可能已半失效"
+                ) from bounced
+            logger.warning(
+                "用户 %s 赚取积分页被弹回（%s），清 Cookie 重新登录后重试",
+                user_label,
+                bounced.current_url,
+            )
+            if not self.relogin_handler():
+                raise Exception("赚取积分页被弹回后重新登录失败") from bounced
+            try:
+                new_result = self._try_new_sign_in(start_points)
+            except RewardPageBounced as bounced_again:
+                raise Exception(
+                    "重新登录后赚取积分页仍被重定向到 "
+                    f"{bounced_again.current_url}，页面文字: {self._page_text_excerpt()}"
+                ) from bounced_again
         if new_result is not None:
             return new_result
 
         opened = self.open()
         if not opened:
-            logger.warning("用户 %s 奖励页 URL 未及时命中，当前 URL: %s", user_label, self.ctx.driver.current_url)
+            # 不在赚取积分页时旧版兜底只会白等（实测在 dashboard 上
+            # 找旧卡片结构耗一分多钟），直接带页面文字快速失败。
+            raise Exception(
+                "未能进入赚取积分页（当前 URL: "
+                f"{self.ctx.driver.current_url}），页面文字: {self._page_text_excerpt()}"
+            )
 
         if not self._wait_daily_sign_section_ready():
             snapshot = self._get_daily_sign_snapshot()

@@ -708,7 +708,19 @@ def run_with_config(config: Config) -> bool:
         )
 
         login_page = LoginPage(ctx, captcha_handler=process_captcha)
-        reward_page = RewardPage(ctx, captcha_handler=process_captcha)
+
+        def _relogin() -> bool:
+            # 积分页被弹回（Cookie 会话半失效）时清 Cookie 重新登录，
+            # login 成功会覆盖保存新 Cookie。
+            try:
+                ctx.driver.delete_all_cookies()
+            except Exception:
+                pass
+            return login_page.login(user, pwd)
+
+        reward_page = RewardPage(
+            ctx, captcha_handler=process_captcha, relogin_handler=_relogin
+        )
 
         # 尝试使用 cookie 登录
         logged_in = False
